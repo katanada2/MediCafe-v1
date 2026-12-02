@@ -9,6 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from django.db import connection, transaction
+from django.db.models import Exists, F, OuterRef
 
 from medicafe_v1.access.services import require_active_membership
 from medicafe_v1.claims.queries import archive_claim_snapshot
@@ -33,12 +34,18 @@ class ArchiveItemStatus:
 
 @dataclass(frozen=True)
 class ArchiveLagStatus:
+    """Custody lag, capture freshness, and the latest capture's delivery status."""
+
     encounter_id: object
     state: str
     current_fingerprint: str
     head_projection_id: object | None
     head_version: int | None
     head_fingerprint: str
+    capture_state: str
+    head_status: ArchiveItemStatus | None = None
+    confirmed_projection_id: object | None = None
+    confirmed_version: int | None = None
 
 
 def _json_value(value):
@@ -76,7 +83,7 @@ def _current_fingerprint(*, actor, organization_id, encounter_id):
 
 
 def archive_current_lag(*, actor, organization_id, encounter_id):
-    """Compare the head with one coherent current owner snapshot."""
+    """Compare capture and confirmed custody in one coherent owner snapshot."""
     if connection.in_atomic_block:
         raise CommandError("archive_snapshot_outer_transaction_forbidden")
     with transaction.atomic():
@@ -92,30 +99,55 @@ def archive_current_lag(*, actor, organization_id, encounter_id):
         ).first()
         if head is None:
             return ArchiveLagStatus(
-                encounter_id, "not_captured", fingerprint, None, None, "",
+                encounter_id=encounter_id,
+                state="not_captured",
+                current_fingerprint=fingerprint,
+                head_projection_id=None,
+                head_version=None,
+                head_fingerprint="",
+                capture_state="not_captured",
             )
-        state = (
-            "current_projection"
-            if head.projection.source_fingerprint == fingerprint
-            else "projection_lag"
-        )
+        confirmed = ArchiveProjection.objects.filter(
+            organization_id=organization_id, encounter_id=encounter_id,
+        ).filter(
+            Exists(_verified_observations(OuterRef("pk"))),
+            ~Exists(_conflicting_observations(OuterRef("pk"))),
+        ).order_by("-version").values("id", "version", "source_fingerprint").first()
+        head_fingerprint = head.projection.source_fingerprint
+        archive_is_current = confirmed and confirmed["source_fingerprint"] == fingerprint
         return ArchiveLagStatus(
-            encounter_id, state, fingerprint, head.projection_id,
-            head.projection.version, head.projection.source_fingerprint,
+            encounter_id=encounter_id,
+            state="current_projection" if archive_is_current else "projection_lag",
+            current_fingerprint=fingerprint,
+            head_projection_id=head.projection_id,
+            head_version=head.projection.version,
+            head_fingerprint=head_fingerprint,
+            capture_state=("current_capture" if head_fingerprint == fingerprint else "capture_lag"),
+            head_status=_archive_item_status(head.projection),
+            confirmed_projection_id=confirmed["id"] if confirmed else None,
+            confirmed_version=confirmed["version"] if confirmed else None,
         )
 
 
-def _verified_observations(projection):
-    return projection.readback_observations.filter(
+def _verified_observations(projection_id):
+    return ArchiveReadbackObservation.objects.filter(
+        lookup_projection_id=projection_id,
         observed_state=ArchiveReadbackObservation.STATE_VERIFIED,
-        organization_id=projection.organization_id,
-        reported_organization_id=projection.organization_id,
-        reported_encounter_id=projection.encounter_id,
-        reported_projection_id=projection.id,
-        reported_projection_version=projection.version,
-        reported_digest=projection.projection_digest,
-        reported_byte_length=projection.byte_length,
-        received_bytes=projection.projection_bytes,
+        organization_id=F("lookup_projection__organization_id"),
+        reported_organization_id=F("lookup_projection__organization_id"),
+        reported_encounter_id=F("lookup_projection__encounter_id"),
+        reported_projection_id=F("lookup_projection_id"),
+        reported_projection_version=F("lookup_projection__version"),
+        reported_digest=F("lookup_projection__projection_digest"),
+        reported_byte_length=F("lookup_projection__byte_length"),
+        received_bytes=F("lookup_projection__projection_bytes"),
+    )
+
+
+def _conflicting_observations(projection_id):
+    return ArchiveReadbackObservation.objects.filter(
+        lookup_projection_id=projection_id,
+        observed_state=ArchiveReadbackObservation.STATE_CONFLICT,
     )
 
 
@@ -127,15 +159,18 @@ def archive_item_status(*, actor, organization_id, projection_id):
         )
     except (ArchiveProjection.DoesNotExist, ValueError) as exc:
         raise CommandError("archive_projection_not_found") from exc
-    conflict = projection.readback_observations.filter(
-        observed_state=ArchiveReadbackObservation.STATE_CONFLICT
-    ).order_by("recorded_at", "id").first()
-    verified = _verified_observations(projection).order_by("recorded_at", "id").first()
+
+    return _archive_item_status(projection)
+
+
+def _archive_item_status(projection):
+    conflict = _conflicting_observations(projection.id).order_by("recorded_at", "id").first()
     if conflict:
         return ArchiveItemStatus(
             projection.id, projection.version, "evidence_conflict",
             conflict.conflict_reason, None,
         )
+    verified = _verified_observations(projection.id).order_by("recorded_at", "id").first()
     if verified:
         return ArchiveItemStatus(
             projection.id, projection.version, "historically_confirmed",

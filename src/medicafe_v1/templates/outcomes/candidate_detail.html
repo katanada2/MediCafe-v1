@@ -2,7 +2,29 @@
 <h1>Synthetic {{ candidate.kind }} candidate {{ candidate.event_id }}</h1>
 <p><strong>This is retained synthetic evidence, not payer approval, cash receipt, liability determination, or production completion.</strong></p>
 <dl><dt>Sender</dt><dd>{{ candidate.sender_id }}</dd><dt>Intent</dt><dd>{{ candidate.intent_id }}</dd><dt>Claim revision</dt><dd>{{ candidate.claim_revision_id }}</dd><dt>Semantic SHA-256</dt><dd>{{ candidate.semantic_digest }}</dd></dl>
+{% if candidate.kind == "lifecycle" %}
+<h2>Reported acknowledgment</h2>
+<p>Sequence {{ candidate.lifecycle_sequence }}: <code>{{ candidate.lifecycle_status }}</code>.</p>
+{% endif %}
 {% if evidence %}<p>Immutable accepted fact: event {{ evidence.event.id }} accepted at {{ evidence.event.accepted_at }}.</p>{% else %}<p>No accepted event is linked to this evidence.</p>{% endif %}
+{% if candidate.kind == "lifecycle" %}
+<h2>Current operator-accepted acknowledgment</h2>
+{% if current_acknowledgment %}
+<p>Sequence {{ current_acknowledgment.lifecycle_sequence }}: <code>{{ current_acknowledgment.lifecycle_status }}</code>.</p>
+{% elif lifecycle_attributed %}
+<p>No operator-accepted acknowledgment is recorded for this delivery and sender.</p>
+{% else %}
+<p>Accepted acknowledgment history is unavailable until this observation has verified delivery attribution.</p>
+{% endif %}
+{% if acknowledgment_history %}
+<h2>Earlier operator-accepted acknowledgments</h2>
+<ul>
+{% for event in acknowledgment_history %}
+<li>Sequence {{ event.lifecycle_sequence }}: <code>{{ event.lifecycle_status }}</code> (accepted {{ event.accepted_at }}).</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
 {% if blockers %}<p>Current alerts/blockers: {{ blockers|join:", " }}.</p>{% else %}<p>No current blocker was found.</p>{% endif %}
 {% if candidate.kind == "lifecycle" %}<form method="post">{% csrf_token %}{{ accept_form.as_p }}<button name="action" value="accept">Accept exact lifecycle evidence</button></form>{% else %}<form method="post">{% csrf_token %}{{ post_form.as_p }}<button name="action" value="post">Post exact conserved remittance</button></form>{% endif %}
 <form method="post">{% csrf_token %}{{ reevaluate_form.as_p }}<button name="action" value="reevaluate">Re-evaluate current evidence</button></form>

@@ -18,6 +18,7 @@ from medicafe_v1.sources.domain import CommandError
 
 
 MAX_PROJECTION_BYTES = 2 * 1024 * 1024
+MAX_ARCHIVE_RESPONSE_BYTES = ((MAX_PROJECTION_BYTES + 2) // 3) * 4 + 8192
 HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -98,7 +99,9 @@ class LoopbackArchiveAdapter:
 
     @staticmethod
     def _decode(response, reason):
-        raw = response.read(((MAX_PROJECTION_BYTES + 2) // 3) * 4 + 8192)
+        raw = response.read(MAX_ARCHIVE_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_ARCHIVE_RESPONSE_BYTES:
+            raise CommandError(reason)
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

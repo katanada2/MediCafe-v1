@@ -119,12 +119,15 @@ def candidate_detail(*, actor, organization_id, candidate_id):
         raise CommandError("unmatched_target") from exc
 
 
-def current_lifecycle(*, actor, organization_id, intent_id):
+def current_lifecycle(*, actor, organization_id, intent_id, sender_id=None):
     require_active_membership(actor=actor, organization_id=organization_id)
     events = AcceptedEvent.objects.filter(
         organization_id=organization_id, intent_id=intent_id,
         kind=InboundCandidate.KIND_LIFECYCLE,
-    ).order_by("lifecycle_sequence", "accepted_at", "id")
+    )
+    if sender_id is not None:
+        events = events.filter(sender_id=sender_id)
+    events = events.order_by("lifecycle_sequence", "accepted_at", "id")
     contiguous = []
     expected = 1
     for event in events:

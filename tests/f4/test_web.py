@@ -8,7 +8,8 @@ from django.urls import reverse
 from medicafe_v1.archival.commands import capture_archive_projection
 from medicafe_v1.archival.models import ArchiveBatch, ArchiveProjection
 from medicafe_v1.outcomes.commands import post_remittance
-from medicafe_v1.outcomes.models import AcceptedEvent, OutcomesCommandReceipt
+from medicafe_v1.outcomes.models import AcceptedEvent, InboundCandidate, OutcomesCommandReceipt
+from tests.helpers.workflow_boundary_contract import assert_outcome_boundary
 
 from .base import F4TransactionTestCase
 
@@ -285,34 +286,89 @@ class F4WebTests(F4TransactionTestCase):
 
     def test_zero_residual_page_uses_bounded_financial_wording(self):
         _revision, intent, observation, _result = self.delivered_claim()
+        event_id = uuid.uuid4()
         _delivery, remittance = self.admit_inbound(
             kind="remittance", intent=intent, observation=observation,
+            event_id=event_id,
             lines=[{
                 "line_ordinal": 1,
                 "paid_amount": "9.00",
                 "contractual_adjustment": "1.00",
             }],
         )
-        post_remittance(
+        request_id = uuid.uuid4()
+        posted = post_remittance(
             actor=self.alpha_user,
             organization_id=self.alpha.id,
-            request_id=uuid.uuid4(),
+            request_id=request_id,
             candidate_id=remittance.candidate_id,
             artifact_store=self.store,
         )
         client = Client()
         client.force_login(self.alpha_user)
-        response = client.get(reverse("outcomes_candidate_detail", kwargs={
-            "organization_id": self.alpha.id,
-            "candidate_id": remittance.candidate_id,
-        }))
 
+        def review_url(candidate_id):
+            return reverse("outcomes_candidate_detail", kwargs={
+                "organization_id": self.alpha.id, "candidate_id": candidate_id,
+            })
+
+        url = review_url(remittance.candidate_id)
+        response = client.get(url)
+        self.assertEqual(response.context["blockers"], ())
+        self.assertContains(response, "No current blocker was found.")
         self.assertContains(response, "Derived synthetic ledger")
         self.assertContains(response, "payer-reported credits 9.00")
         self.assertContains(response, "contractual adjustments 1.00")
         self.assertContains(response, "residual 0.00")
         self.assertNotContains(response, "patient liability")
         self.assertNotContains(response, "cash settlement")
+
+        replay = client.post(url, {
+            "action": "post", "post-request_uuid": str(request_id),
+            "post-target_id": str(remittance.candidate_id),
+        }, follow=True)
+        self.assertContains(replay, "remittance_post_replayed")
+        self.assertEqual(replay.context["blockers"], ())
+        self.assertEqual(replay.context["ledger"], response.context["ledger"])
+
+        _duplicate_delivery, duplicate = self.admit_inbound(
+            kind="remittance", intent=intent, observation=observation, event_id=event_id,
+            lines=[{"line_ordinal": 1, "paid_amount": "9", "contractual_adjustment": "1"}],
+        )
+        duplicate_post = post_remittance(
+            actor=self.alpha_user, organization_id=self.alpha.id,
+            request_id=uuid.uuid4(), candidate_id=duplicate.candidate_id,
+            artifact_store=self.store,
+        )
+        self.assertEqual(duplicate_post.event_id, posted.event_id)
+        self.assertEqual(duplicate_post.batch_id, posted.batch_id)
+        duplicate_page = client.get(review_url(duplicate.candidate_id))
+        self.assertContains(duplicate_page, "No current blocker was found.")
+        self.assertEqual(duplicate_page.context["ledger"], response.context["ledger"])
+        assert_outcome_boundary(
+            self, candidate=InboundCandidate.objects.get(id=duplicate.candidate_id),
+            expected_event=AcceptedEvent.objects.get(id=posted.event_id),
+            expected_entries=2,
+        )
+
+        _new_delivery, prospective = self.admit_inbound(
+            kind="remittance", intent=intent, observation=observation,
+            lines=[{"line_ordinal": 1, "paid_amount": "0.01", "contractual_adjustment": "0"}],
+        )
+        prospective_url = review_url(prospective.candidate_id)
+        pending = client.get(prospective_url)
+        self.assertContains(pending, "Current alerts/blockers: overallocated_line.")
+        rejected_request = uuid.uuid4()
+        rejected = client.post(prospective_url, {
+            "action": "post", "post-request_uuid": str(rejected_request),
+            "post-target_id": str(prospective.candidate_id),
+        })
+        self.assertContains(rejected, "overallocated_line")
+        self.assertFalse(OutcomesCommandReceipt.objects.filter(
+            organization_id=self.alpha.id, request_uuid=rejected_request,
+        ).exists())
+        self.assertEqual(AcceptedEvent.objects.count(), 1)
+        self.assertEqual(client.get(url).context["ledger"], response.context["ledger"])
 
     def test_synthetic_sentinel_is_absent_from_error_and_unauthorized_views(self):
         sentinel = f"SYNTHETIC_PRIVATE_SENTINEL_{uuid.uuid4().hex}"

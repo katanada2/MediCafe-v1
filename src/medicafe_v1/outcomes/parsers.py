@@ -109,6 +109,8 @@ def parse_inbound(content, *, source_namespace, media_type):
     if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION:
         raise CommandError("malformed_or_unsupported")
     kind = value.get("kind")
+    if not isinstance(kind, str):
+        raise CommandError("malformed_or_unsupported")
     expected_namespace = {
         "lifecycle": "synthetic-lifecycle",
         "remittance": "synthetic-remittance",
@@ -119,7 +121,7 @@ def parse_inbound(content, *, source_namespace, media_type):
     if set(value) != expected_keys:
         raise CommandError("malformed_or_unsupported")
     sender_id = value.get("sender_id")
-    if sender_id not in SENDER_RECEIVERS:
+    if not isinstance(sender_id, str) or sender_id not in SENDER_RECEIVERS:
         raise CommandError("malformed_or_unsupported")
     receipt_id = value.get("receiver_receipt_id")
     if not isinstance(receipt_id, str) or not 1 <= len(receipt_id) <= 100:
@@ -139,6 +141,7 @@ def parse_inbound(content, *, source_namespace, media_type):
         status = value.get("status")
         if (
             not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1
+            or not isinstance(status, str)
             or status not in {"ACK_ACCEPTED", "ACK_REJECTED"}
         ):
             raise CommandError("malformed_or_unsupported")
