@@ -11,6 +11,7 @@
 <h2>Archive custody</h2>
 {% if lag.confirmed_projection_id %}
 <p>Last independently confirmed projection is <a href="{% url 'archive_projection_detail' organization_id lag.confirmed_projection_id %}">version {{ lag.confirmed_version }}</a>.</p>
+{% if lag.confirmed_has_conflict %}<p>Readback evidence for the confirmed version contains a conflict.</p>{% endif %}
 <p>{% if lag.state == "current_projection" %}Current records match the last confirmed projection.{% else %}Archive confirmation lags current records.{% endif %}</p>
 {% else %}<p>No independently confirmed projection.</p>{% endif %}
 <form method="post">{% csrf_token %}{{ form.as_p }}<button>Capture one coherent current projection</button></form>

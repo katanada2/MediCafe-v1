@@ -46,6 +46,7 @@ class ArchiveLagStatus:
     head_status: ArchiveItemStatus | None = None
     confirmed_projection_id: object | None = None
     confirmed_version: int | None = None
+    confirmed_has_conflict: bool = False
 
 
 def _json_value(value):
@@ -111,8 +112,11 @@ def archive_current_lag(*, actor, organization_id, encounter_id):
             organization_id=organization_id, encounter_id=encounter_id,
         ).filter(
             Exists(_verified_observations(OuterRef("pk"))),
-            ~Exists(_conflicting_observations(OuterRef("pk"))),
-        ).order_by("-version").values("id", "version", "source_fingerprint").first()
+        ).annotate(
+            has_conflict=Exists(_conflicting_observations(OuterRef("pk"))),
+        ).order_by("-version").values(
+            "id", "version", "source_fingerprint", "has_conflict",
+        ).first()
         head_fingerprint = head.projection.source_fingerprint
         archive_is_current = confirmed and confirmed["source_fingerprint"] == fingerprint
         return ArchiveLagStatus(
@@ -126,6 +130,7 @@ def archive_current_lag(*, actor, organization_id, encounter_id):
             head_status=_archive_item_status(head.projection),
             confirmed_projection_id=confirmed["id"] if confirmed else None,
             confirmed_version=confirmed["version"] if confirmed else None,
+            confirmed_has_conflict=confirmed["has_conflict"] if confirmed else False,
         )
 
 
@@ -165,12 +170,12 @@ def archive_item_status(*, actor, organization_id, projection_id):
 
 def _archive_item_status(projection):
     conflict = _conflicting_observations(projection.id).order_by("recorded_at", "id").first()
+    verified = _verified_observations(projection.id).order_by("recorded_at", "id").first()
     if conflict:
         return ArchiveItemStatus(
             projection.id, projection.version, "evidence_conflict",
-            conflict.conflict_reason, None,
+            conflict.conflict_reason, verified.id if verified else None,
         )
-    verified = _verified_observations(projection.id).order_by("recorded_at", "id").first()
     if verified:
         return ArchiveItemStatus(
             projection.id, projection.version, "historically_confirmed",

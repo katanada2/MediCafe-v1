@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
@@ -502,6 +503,83 @@ class ArchiveFoundationTests(F4TransactionTestCase):
             ArchiveAttemptOutcome.objects.get(attempt_id=unknown.attempt_id).kind,
             ArchiveAttemptOutcome.UNKNOWN,
         )
+
+    def test_reconcile_conflict_preserves_prior_archive_confirmation(self):
+        revision, intent, observation, _result = self.delivered_claim()
+        scope = {"actor": self.alpha_user, "organization_id": self.alpha.id}
+        capture_scope = {**scope, "encounter_id": revision.encounter_id}
+        captured = capture_archive_projection(
+            **capture_scope, request_id=uuid.uuid4(), expected_projection_id=None,
+        )
+        projection = ArchiveProjection.objects.get(id=captured.projection_id)
+        queue_archive_batch(**scope, request_id=uuid.uuid4(), projection_ids=[projection.id])
+        adapter = MemoryArchiveAdapter()
+        initial = run_archive_worker_once(
+            worker_id="archive-confirmed-before-conflict", adapter=adapter,
+        )
+        self.assertEqual(initial.reason_code, "archive_item_confirmed")
+        assert_archive_boundary(
+            self, projection=projection, expected_attempts=1, expected_confirmed=True,
+        )
+        outcome = ArchiveAttemptOutcome.objects.get(attempt_id=initial.attempt_id)
+        verified_id = outcome.readback_observation_id
+
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.alpha_user)
+        encounter_url = reverse("archive_encounter", args=[self.alpha.id, revision.encounter_id])
+        projection_url = reverse("archive_projection_detail", args=[self.alpha.id, projection.id])
+        before = client.get(encounter_url)
+        self.assertEqual(before.context["lag"].confirmed_projection_id, projection.id)
+        self.assertEqual(client.get(projection_url).status_code, 200)
+        exact = adapter.readback(adapter.rows[str(projection.id)])
+        wrong = replace(
+            exact, projection_version=projection.version + 1,
+            target_receipt_id="synthetic-mismatched-version",
+        )
+        with patch.object(adapter, "readback", return_value=wrong), patch(
+            "medicafe_v1.archival.worker.LoopbackArchiveAdapter", return_value=adapter,
+        ):
+            reconciled = client.post(projection_url, {
+                "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+                "action": "reconcile", "reconcile-target_id": str(projection.id),
+            })
+        self.assertRedirects(reconciled, projection_url, fetch_redirect_response=False)
+        outcome.refresh_from_db()
+        self.assertEqual(outcome.kind, ArchiveAttemptOutcome.TARGET_CONFIRMED)
+        self.assertEqual(outcome.readback_observation_id, verified_id)
+        self.assertTrue(projection.readback_observations.filter(
+            id=verified_id, observed_state=ArchiveReadbackObservation.STATE_VERIFIED,
+        ).exists())
+        self.assertTrue(projection.readback_observations.filter(
+            observed_state=ArchiveReadbackObservation.STATE_CONFLICT,
+            conflict_reason="archive_binding_mismatch",
+        ).exists())
+
+        after = client.get(encounter_url)
+        self.assertEqual(after.context["lag"].confirmed_projection_id, projection.id)
+        self.assertContains(after, "Last independently confirmed projection")
+        self.assertContains(after, "Readback evidence for the confirmed version contains a conflict.")
+        self.assertContains(after, "evidence_conflict")
+        detail = client.get(projection_url)
+        self.assertEqual(detail.context["status"].state, "evidence_conflict")
+        self.assertEqual(detail.context["status"].confirmed_observation_id, verified_id)
+        self.assertContains(detail, "Independent exact readback previously confirmed this projection.")
+
+        _delivery, candidate = self.admit_inbound(
+            kind="lifecycle", intent=intent, observation=observation,
+        )
+        accept_lifecycle(
+            **scope, request_id=uuid.uuid4(), candidate_id=candidate.candidate_id,
+            artifact_store=self.store,
+        )
+        capture_archive_projection(
+            **capture_scope, request_id=uuid.uuid4(), expected_projection_id=projection.id,
+        )
+        successor = client.get(encounter_url)
+        self.assertEqual(successor.context["lag"].state, "projection_lag")
+        self.assertEqual(successor.context["lag"].confirmed_projection_id, projection.id)
+        self.assertContains(successor, "not_queued")
+        self.assertContains(successor, "Readback evidence for the confirmed version contains a conflict.")
 
     def test_capture_rejects_nested_transaction_before_isolation_change(self):
         _revision, intent, _observation, _result = self.delivered_claim()
