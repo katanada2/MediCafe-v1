@@ -1,7 +1,24 @@
 {% extends "base.html" %}{% block content %}
 <h1>Synthetic archive projection for encounter {{ encounter_id }}</h1>
 <p><strong>This archive is a separate loopback demonstration target. It is not a production record-retention system or backup.</strong></p>
-<p>Current comparison: {{ lag.state }}. Current source fingerprint {{ lag.current_fingerprint }}.</p>
-{% if lag.head_projection_id %}<p>Head version {{ lag.head_version }}: <a href="{% url 'archive_projection_detail' organization_id lag.head_projection_id %}">{{ lag.head_projection_id }}</a>, captured fingerprint {{ lag.head_fingerprint }}.</p>{% else %}<p>No projection has been captured.</p>{% endif %}
+<p>Current source fingerprint {{ lag.current_fingerprint }}.</p>
+<h2>Capture freshness</h2>
+{% if lag.head_projection_id %}
+<p>{% if lag.capture_state == "current_capture" %}Latest capture matches current records.{% else %}Current records have changed since the latest capture.{% endif %}</p>
+<p>Latest capture is version {{ lag.head_version }} (<a href="{% url 'archive_projection_detail' organization_id lag.head_projection_id %}">{{ lag.head_projection_id }}</a>) with fingerprint {{ lag.head_fingerprint }}.</p>
+<p>Latest capture delivery status is {{ lag.head_status.state }}{% if lag.head_status.reason %} ({{ lag.head_status.reason }}){% endif %}.</p>
+{% else %}<p>No projection has been captured.</p>{% endif %}
+<h2>Archive custody</h2>
+{% if lag.confirmed_projection_id %}
+<p>Last independently confirmed projection is <a href="{% url 'archive_projection_detail' organization_id lag.confirmed_projection_id %}">version {{ lag.confirmed_version }}</a>.</p>
+{% if lag.confirmed_has_conflict %}
+<p>Readback evidence for the confirmed version contains a conflict.</p>
+<p>Current archive custody remains unconfirmed.</p>
+{% elif lag.state == "current_projection" %}
+<p>Current records match the last confirmed projection.</p>
+{% else %}
+<p>Archive confirmation lags current records.</p>
+{% endif %}
+{% else %}<p>No independently confirmed projection.</p>{% endif %}
 <form method="post">{% csrf_token %}{{ form.as_p }}<button>Capture one coherent current projection</button></form>
 {% endblock %}

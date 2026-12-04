@@ -33,6 +33,7 @@ class OutcomeCommandResult:
     batch_id: object | None = None
     attempt_id: object | None = None
     current_blockers: tuple[str, ...] = ()
+    attributed_intent_id: object | None = None
 
 
 def _digest(value):
@@ -516,9 +517,12 @@ def reevaluate_candidate(*, actor, organization_id, candidate_id, artifact_store
         attributed = {line.ordinal: line for line in attribution.lines}
         for line in candidate.lines.all():
             target = attributed[line.line_ordinal]
+            # The candidate's amount below already accounts for its linked posting.
             prior = PostingEntry.objects.filter(
                 organization_id=organization_id,
                 claim_line_id=target.claim_line_id,
+            ).exclude(
+                event__evidence_links__candidate=candidate,
             ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
             if prior + line.paid_amount + line.contractual_adjustment > target.original_charge:
                 blockers.append("overallocated_line")
@@ -533,4 +537,5 @@ def reevaluate_candidate(*, actor, organization_id, candidate_id, artifact_store
     return OutcomeCommandResult(
         "candidate_reevaluated", candidate_id=candidate.id,
         current_blockers=ordered,
+        attributed_intent_id=attribution.intent_id if attribution is not None else None,
     )

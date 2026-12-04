@@ -2,6 +2,7 @@
 <h1>Synthetic archive projection {{ projection.id }}</h1>
 <p><strong>Send success alone is never archive confirmation.</strong> Only independently read exact bytes establish a historical confirmation.</p>
 <dl><dt>Encounter</dt><dd>{{ projection.encounter_id }}</dd><dt>Version</dt><dd>{{ projection.version }}</dd><dt>Projection SHA-256</dt><dd>{{ projection.projection_digest }}</dd><dt>Bytes</dt><dd>{{ projection.byte_length }}</dd><dt>Status</dt><dd>{{ status.state }} — {{ status.reason }}</dd></dl>
+{% if status.state == "evidence_conflict" and status.confirmed_observation_id %}<p>Independent exact readback previously confirmed this projection.</p>{% endif %}
 <form method="post">{% csrf_token %}{{ queue_form.as_p }}<button name="action" value="queue">Queue exact projection</button></form>
 <form method="post">{% csrf_token %}{{ reconcile_form.as_p }}<button name="action" value="reconcile">Read target evidence</button></form>
 {% if latest or retry_form.is_bound %}<form method="post">{% csrf_token %}{{ retry_form.as_p }}<button name="action" value="retry">Authorize one exact manual retry</button></form>{% endif %}

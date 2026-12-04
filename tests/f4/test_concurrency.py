@@ -488,7 +488,7 @@ class CapturePostingConcurrencyTests(F4TransactionTestCase):
         self.assertEqual(archive_current_lag(
             actor=self.alpha_user, organization_id=self.alpha.id,
             encounter_id=revision.encounter_id,
-        ).state, "projection_lag")
+        ).capture_state, "capture_lag")
 
         successor = capture_archive_projection(
             actor=self.alpha_user,
@@ -511,7 +511,7 @@ class CapturePostingConcurrencyTests(F4TransactionTestCase):
             actor=self.alpha_user,
             organization_id=self.alpha.id,
             encounter_id=revision.encounter_id,
-        ).state, "current_projection")
+        ).capture_state, "current_capture")
 
     def test_capture_snapshot_excludes_reconciliation_committed_between_owner_reads(self):
         class UnknownTransportAdapter:
@@ -626,7 +626,7 @@ class CapturePostingConcurrencyTests(F4TransactionTestCase):
             actor=self.alpha_user,
             organization_id=self.alpha.id,
             encounter_id=revision.encounter_id,
-        ).state, "projection_lag")
+        ).capture_state, "capture_lag")
 
         successor = capture_archive_projection(
             actor=self.alpha_user,
@@ -651,7 +651,7 @@ class CapturePostingConcurrencyTests(F4TransactionTestCase):
             actor=self.alpha_user,
             organization_id=self.alpha.id,
             encounter_id=revision.encounter_id,
-        ).state, "current_projection")
+        ).capture_state, "current_capture")
 
     def test_concurrent_initial_capture_has_one_projection_and_no_partial_receipt(self):
         revision, _intent, _observation, _result = self.delivered_claim()

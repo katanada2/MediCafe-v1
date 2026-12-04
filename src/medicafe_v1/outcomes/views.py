@@ -11,7 +11,9 @@ from medicafe_v1.sources.queries import outcome_deliveries
 from .commands import accept_lifecycle, interpret_inbound, post_remittance, reevaluate_candidate
 from .forms import CandidateCommandForm, InterpretForm, ReevaluateForm
 from .models import AcceptedEventEvidence, InboundCandidate
-from .queries import candidate_detail, inbound_candidates, ledger_detail
+from .queries import (
+    candidate_detail, current_lifecycle, inbound_candidates, ledger_detail,
+)
 
 
 def _inbox_context(request, organization_id, *, interpret_form=None):
@@ -83,6 +85,17 @@ def _candidate_context(request, organization_id, candidate_id, *, active_form=No
             actor=request.user, organization_id=organization_id,
             claim_revision_id=evidence.event.claim_revision_id,
         )
+    lifecycle_intent_id = None
+    lifecycle = ()
+    if candidate.kind == InboundCandidate.KIND_LIFECYCLE:
+        lifecycle_intent_id = (
+            evidence.event.intent_id if evidence else result.attributed_intent_id
+        )
+        if lifecycle_intent_id is not None:
+            lifecycle = current_lifecycle(
+                actor=request.user, organization_id=organization_id,
+                intent_id=lifecycle_intent_id, sender_id=candidate.sender_id,
+            )
     forms = {
         "accept_form": CandidateCommandForm(
             initial={"target_id": candidate.id}, prefix="accept",
@@ -99,7 +112,10 @@ def _candidate_context(request, organization_id, candidate_id, *, active_form=No
     return {
         "organization_id": organization_id, "candidate": candidate,
         "blockers": result.current_blockers, "evidence": evidence,
-        "ledger": ledger, **forms,
+        "ledger": ledger, "lifecycle_attributed": lifecycle_intent_id is not None,
+        "current_acknowledgment": lifecycle[-1] if lifecycle else None,
+        "acknowledgment_history": lifecycle[:-1],
+        **forms,
     }
 
 

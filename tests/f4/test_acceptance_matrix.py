@@ -108,6 +108,46 @@ class F4AcceptanceMatrixTests(F4TestCase):
         self.assertTrue(ClaimApproval.objects.filter(id=approval.approval_id).exists())
         return revision, intent, observation
 
+    def test_inbound_discriminator_types_record_terminal_failure(self):
+        _revision, intent, observation, _result = self.delivered_claim()
+        before = (AcceptedEvent.objects.count(), PostingEntry.objects.count())
+        for kind, field, replacement in (
+            ("remittance", "kind", []),
+            ("lifecycle", "kind", {}),
+            ("remittance", "sender_id", []),
+            ("lifecycle", "sender_id", {}),
+            ("lifecycle", "status", []),
+            ("lifecycle", "status", {}),
+        ):
+            with self.subTest(kind=kind, field=field, value_type=type(replacement)):
+                value = json.loads(self.inbound_document(
+                    kind=kind, intent=intent, observation=observation,
+                ))
+                value[field] = replacement
+                admitted = self.admit(
+                    content=json.dumps(value).encode("utf-8"),
+                    source_namespace=f"synthetic-{kind}",
+                    media_type="application/json",
+                )
+                with self.assertRaisesMessage(CommandError, "malformed_or_unsupported"):
+                    interpret_inbound(
+                        actor=self.alpha_user,
+                        organization_id=self.alpha.id,
+                        delivery_id=admitted.delivery_id,
+                        artifact_store=self.store,
+                    )
+                attempt = InboundAttempt.objects.get(
+                    organization_id=self.alpha.id, delivery_id=admitted.delivery_id,
+                )
+                self.assertFalse(attempt.succeeded)
+                self.assertEqual(attempt.reason_code, "malformed_or_unsupported")
+                self.assertFalse(InboundCandidate.objects.filter(
+                    organization_id=self.alpha.id, delivery_id=admitted.delivery_id,
+                ).exists())
+                self.assertEqual(
+                    (AcceptedEvent.objects.count(), PostingEntry.objects.count()), before,
+                )
+
     def test_json_bounds_and_semantic_failures_are_attributable_and_atomic(self):
         _revision, intent, observation, _result = self.delivered_claim()
         before = Delivery.objects.count()
