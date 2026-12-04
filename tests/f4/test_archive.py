@@ -556,9 +556,12 @@ class ArchiveFoundationTests(F4TransactionTestCase):
         ).exists())
 
         after = client.get(encounter_url)
+        self.assertEqual(after.context["lag"].state, "projection_lag")
         self.assertEqual(after.context["lag"].confirmed_projection_id, projection.id)
         self.assertContains(after, "Last independently confirmed projection")
         self.assertContains(after, "Readback evidence for the confirmed version contains a conflict.")
+        self.assertContains(after, "Current archive custody remains unconfirmed.")
+        self.assertNotContains(after, "Current records match the last confirmed projection.")
         self.assertContains(after, "evidence_conflict")
         detail = client.get(projection_url)
         self.assertEqual(detail.context["status"].state, "evidence_conflict")
@@ -572,7 +575,7 @@ class ArchiveFoundationTests(F4TransactionTestCase):
             **scope, request_id=uuid.uuid4(), candidate_id=candidate.candidate_id,
             artifact_store=self.store,
         )
-        capture_archive_projection(
+        newer = capture_archive_projection(
             **capture_scope, request_id=uuid.uuid4(), expected_projection_id=projection.id,
         )
         successor = client.get(encounter_url)
@@ -580,6 +583,20 @@ class ArchiveFoundationTests(F4TransactionTestCase):
         self.assertEqual(successor.context["lag"].confirmed_projection_id, projection.id)
         self.assertContains(successor, "not_queued")
         self.assertContains(successor, "Readback evidence for the confirmed version contains a conflict.")
+
+        queue_archive_batch(**scope, request_id=uuid.uuid4(), projection_ids=[newer.projection_id])
+        self.assertEqual(client.get(encounter_url).context["lag"].state, "projection_lag")
+        result = run_archive_worker_once(worker_id="archive-newer-after-conflict", adapter=adapter)
+        self.assertEqual(result.reason_code, "archive_item_confirmed")
+        assert_archive_boundary(
+            self, projection=ArchiveProjection.objects.get(id=newer.projection_id),
+            expected_attempts=1, expected_confirmed=True,
+        )
+        confirmed = client.get(encounter_url)
+        self.assertEqual(confirmed.context["lag"].state, "current_projection")
+        self.assertEqual(confirmed.context["lag"].confirmed_projection_id, newer.projection_id)
+        self.assertContains(confirmed, "Current records match the last confirmed projection.")
+        self.assertNotContains(confirmed, "Readback evidence for the confirmed version contains a conflict.")
 
     def test_capture_rejects_nested_transaction_before_isolation_change(self):
         _revision, intent, _observation, _result = self.delivered_claim()

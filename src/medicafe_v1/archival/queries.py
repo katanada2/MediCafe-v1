@@ -118,7 +118,11 @@ def archive_current_lag(*, actor, organization_id, encounter_id):
             "id", "version", "source_fingerprint", "has_conflict",
         ).first()
         head_fingerprint = head.projection.source_fingerprint
-        archive_is_current = confirmed and confirmed["source_fingerprint"] == fingerprint
+        archive_is_current = (
+            confirmed is not None
+            and not confirmed["has_conflict"]
+            and confirmed["source_fingerprint"] == fingerprint
+        )
         return ArchiveLagStatus(
             encounter_id=encounter_id,
             state="current_projection" if archive_is_current else "projection_lag",
